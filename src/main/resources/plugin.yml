@@ -1,7 +1,7 @@
 name: SpigotEasyPlaceProtocol
-description: Implements the Carpet AccurateBlockPlacement functionality on Spigot.
-version: 1.21.4
+description: Implements the Carpet AccurateBlockPlacement functionality on Paper/Spigot.
+version: 2.0.0
 authors: [DungeonDev, shou692199]
 main: dev.tokasen.easyplaceprotocol.EasyPlaceProtocol
-api-version: 1.21
+api-version: '1.20'
 depend: [ProtocolLib]

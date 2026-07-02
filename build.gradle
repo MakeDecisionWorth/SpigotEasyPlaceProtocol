@@ -3,25 +3,28 @@ plugins {
 }
 
 group 'net.tokasen.dev'
-version '1.21.4-SNAPSHOT'
+version '2.0.0-SNAPSHOT'
 
 repositories {
     mavenCentral()
-    mavenLocal()
-    maven { url 'https://oss.sonatype.org/content/repositories/snapshots' }
-    maven { url 'https://hub.spigotmc.org/nexus/content/repositories/snapshots/' }
-    maven { url "https://repo.dmulloy2.net/repository/public/" }
+    // Paper API (no NMS is used, so a plain paper-api artifact is enough — no paperweight/BuildTools).
+    maven { url 'https://repo.papermc.io/repository/maven-public/' }
+    // ProtocolLib
+    maven { url 'https://repo.dmulloy2.net/repository/public/' }
 }
 
 dependencies {
     testImplementation 'org.junit.jupiter:junit-jupiter-api:5.11.3'
     testRuntimeOnly 'org.junit.jupiter:junit-jupiter-engine:5.11.3'
-    compileOnly 'org.spigotmc:spigot:1.21.4-R0.1-SNAPSHOT:remapped-mojang'
-    compileOnly group: 'io.netty', name: 'netty-all', version: '4.1.115.Final'
-    compileOnly group: "com.comphenix.protocol", name: "ProtocolLib", version: "5.3.0";
+    // Compile against the lowest supported API (1.20) so the single jar stays runtime-compatible
+    // with every newer server. Only long-stable Bukkit/Paper API is used.
+    compileOnly 'io.papermc.paper:paper-api:1.20.4-R0.1-SNAPSHOT'
+    compileOnly 'com.comphenix.protocol:ProtocolLib:5.3.0'
 }
 
-def targetJavaVersion = 21
+// Target Java 17 so the jar also loads on 1.20–1.20.4 servers (which run on Java 17),
+// while remaining runnable on the Java 21+ used by newer versions.
+def targetJavaVersion = 17
 java {
     def javaVersion = JavaVersion.toVersion(targetJavaVersion)
     sourceCompatibility = javaVersion
