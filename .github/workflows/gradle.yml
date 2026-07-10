@@ -30,17 +30,13 @@ jobs:
 
     # Configure Gradle for optimal use in GitHub Actions, including caching of downloaded dependencies.
     # See: https://github.com/gradle/actions/blob/main/setup-gradle/README.md
-    - name: Setup Gradle 8.8
+    - name: Setup Gradle
       uses: gradle/actions/setup-gradle@v4 # v4.0.0
       with:
-        gradle-version: "8.8"
+        gradle-version: "9.5.1"
 
-    - name: Install Spigot BuildTools
-      uses: SpraxDev/Action-SpigotMC@v5
-      with:
-        versions: 1.21.4
-        remapped: true
-
+    # No Spigot BuildTools / remapped NMS is required: the plugin compiles against paper-api
+    # (from the PaperMC repo) and ProtocolLib only.
     - name: Build with Gradle Wrapper
       run: ./gradlew build
 

@@ -1,0 +1,17 @@
+# Normalize line endings: store all text files as LF in the repository.
+# On checkout, core.autocrlf (or the eol rules below) decides the working-tree ending,
+# so this stops editors/tools that emit LF from producing whole-file diffs.
+* text=auto
+
+# Windows-only scripts must keep CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Unix shell scripts / the Gradle wrapper must keep LF
+gradlew text eol=lf
+*.sh    text eol=lf
+
+# Binary files: never touch
+*.jar binary
+*.png binary
+*.ico binary

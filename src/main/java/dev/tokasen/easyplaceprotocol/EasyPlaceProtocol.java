@@ -1,10 +1,5 @@
 package dev.tokasen.easyplaceprotocol;
 
-import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
-import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
-import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.network.ServerCommonPacketListenerImpl;
-
 import com.comphenix.protocol.PacketType;
 import com.comphenix.protocol.ProtocolLibrary;
 import com.comphenix.protocol.ProtocolManager;
@@ -14,14 +9,9 @@ import com.comphenix.protocol.events.PacketContainer;
 import com.comphenix.protocol.events.PacketEvent;
 import com.comphenix.protocol.utility.StreamSerializer;
 import com.comphenix.protocol.wrappers.BlockPosition;
-import com.comphenix.protocol.wrappers.MinecraftKey;
 import com.comphenix.protocol.wrappers.MovingObjectPositionBlock;
 import com.comphenix.protocol.wrappers.nbt.NbtCompound;
 import com.comphenix.protocol.wrappers.nbt.NbtFactory;
-import io.netty.buffer.ByteBuf;
-import io.netty.buffer.ByteBufInputStream;
-import io.netty.buffer.Unpooled;
-import org.bukkit.craftbukkit.v1_21_R3.entity.CraftPlayer;
 import org.bukkit.Axis;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
@@ -42,47 +32,50 @@ import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.plugin.messaging.PluginMessageListener;
 import org.bukkit.util.Vector;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-public class EasyPlaceProtocol extends JavaPlugin implements Listener {
+/**
+ * Server-side implementation of the Carpet AccurateBlockPlacement protocol.
+ *
+ * <p>The plugin is intentionally free of any NMS / version-specific code so that a single jar runs
+ * unchanged across every Minecraft version supported by ProtocolLib (1.20 → latest). Two mechanisms
+ * are used, both of which are version-independent:</p>
+ *
+ * <ul>
+ *   <li><b>ProtocolLib</b> intercepts the client's block-placement packet
+ *       ({@code USE_ITEM_ON}) to decode the extra placement offset the client encodes into the hit
+ *       vector, then rewrites the vector back to a vanilla value.</li>
+ *   <li><b>Bukkit Plugin Messaging</b> carries the {@code carpet:hello} handshake. A plugin message
+ *       is byte-for-byte identical to the custom-payload packet Carpet clients expect, so no NMS
+ *       {@code ClientboundCustomPayloadPacket} / {@code DiscardedPayload} handling is required.</li>
+ * </ul>
+ *
+ * <p>ProtocolLib's {@link StreamSerializer} / {@link NbtFactory} utilities are still used to build
+ * the handshake payload bytes — they are plain (de)serialization helpers and do not depend on any
+ * particular server version.</p>
+ */
+public class EasyPlaceProtocol extends JavaPlugin implements Listener, PluginMessageListener {
+
+    /** The plugin-message / custom-payload channel used by the Carpet handshake. */
+    private static final String CARPET_HELLO = "carpet:hello";
 
     private final Map<Player, PacketData> playerPacketDataHashMap = new HashMap<>();
-
-    // 預先準備 DiscardedPayload 類別、建構子與 data() 方法
-    private final Class<?> dpClass;
-    private final Constructor<?> ctorBuf, ctorBytes;
-    private final Method dataMethod;
-
-    public EasyPlaceProtocol() throws Exception {
-        dpClass = Class.forName("net.minecraft.network.protocol.common.custom.DiscardedPayload");
-        Constructor<?> cb = null, cbytes = null;
-        // 嘗試兩種建構子
-        try {
-            cb = dpClass.getConstructor(ResourceLocation.class, ByteBuf.class);
-        } catch (NoSuchMethodException ignored) {}
-        try {
-            cbytes = dpClass.getConstructor(ResourceLocation.class, byte[].class);
-        } catch (NoSuchMethodException ignored) {}
-        // data() 方法也可能回 ByteBuf 或 byte[]
-        dataMethod = dpClass.getMethod("data");
-        ctorBuf   = cb;
-        ctorBytes = cbytes;
-    }
 
     @Override
     public void onEnable() {
         getLogger().info("SpigotEasyPlaceProtocol loaded!");
+
         ProtocolManager protocolManager = ProtocolLibrary.getProtocolManager();
         protocolManager.addPacketListener(new PacketAdapter(this, ListenerPriority.NORMAL, PacketType.Play.Client.USE_ITEM_ON) {
             @Override
@@ -90,34 +83,57 @@ public class EasyPlaceProtocol extends JavaPlugin implements Listener {
                 onBlockBuildPacket(event);
             }
         });
-        protocolManager.addPacketListener(new PacketAdapter(this, ListenerPriority.NORMAL, PacketType.Play.Client.CUSTOM_PAYLOAD) {
-            @Override
-            public void onPacketReceiving(final PacketEvent event) {
-                onCustomPayload(event);
-            }
-        });
+
+        // The carpet:hello handshake travels over the plugin-messaging channel instead of raw
+        // custom-payload packets, which keeps this plugin completely version-independent.
+        getServer().getMessenger().registerOutgoingPluginChannel(this, CARPET_HELLO);
+        getServer().getMessenger().registerIncomingPluginChannel(this, CARPET_HELLO, this);
+
         getServer().getPluginManager().registerEvents(this, this);
     }
 
     @EventHandler
     public void onPlayerJoin(PlayerJoinEvent event) {
-        ByteArrayOutputStream rawData = new ByteArrayOutputStream();
-        DataOutputStream outputStream = new DataOutputStream(rawData);
-        Object key = MinecraftKey.getConverter().getGeneric(new MinecraftKey("carpet", "hello"));
-
         try {
+            ByteArrayOutputStream rawData = new ByteArrayOutputStream();
+            DataOutputStream outputStream = new DataOutputStream(rawData);
             StreamSerializer.getDefault().serializeVarInt(outputStream, 69);
             StreamSerializer.getDefault().serializeString(outputStream, "SPIGOT-ABP");
-            CustomPacketPayload payload = makePayload(key, rawData.toByteArray());
-            sendClientBoundCustomPayloadPacket(event.getPlayer(), payload);
-        } catch (IOException ignored) {} catch (Exception e) {
-            throw new RuntimeException(e);
-        }
+            event.getPlayer().sendPluginMessage(this, CARPET_HELLO, rawData.toByteArray());
+        } catch (IOException ignored) {}
     }
 
     @EventHandler
     public void onPlayerQuit(PlayerQuitEvent event) {
         playerPacketDataHashMap.remove(event.getPlayer());
+    }
+
+    /**
+     * Receives the client's {@code carpet:hello} handshake and answers with the
+     * {@code accurateBlockPlacement} carpet rule so compatible clients enable the protocol.
+     */
+    @Override
+    public void onPluginMessageReceived(String channel, Player player, byte[] message) {
+        if (!CARPET_HELLO.equals(channel)) {
+            return;
+        }
+        try {
+            DataInputStream in = new DataInputStream(new ByteArrayInputStream(message));
+            if (StreamSerializer.getDefault().deserializeVarInt(in) != 420) {
+                return;
+            }
+
+            NbtCompound abpRule = NbtFactory.ofCompound("Rules", List.of(
+                    NbtFactory.of("Value", "true"),
+                    NbtFactory.of("Manager", "carpet"),
+                    NbtFactory.of("Rule", "accurateBlockPlacement")
+            ));
+            ByteArrayOutputStream rawData = new ByteArrayOutputStream();
+            DataOutputStream outputStream = new DataOutputStream(rawData);
+            StreamSerializer.getDefault().serializeVarInt(outputStream, 1);
+            StreamSerializer.getDefault().serializeCompound(outputStream, abpRule);
+            player.sendPluginMessage(this, CARPET_HELLO, rawData.toByteArray());
+        } catch (IOException ignored) {}
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
@@ -301,75 +317,5 @@ public class EasyPlaceProtocol extends JavaPlugin implements Listener {
         posVector.setX(relativeX + blockPosition.getX());
         clickInformation.setPosVector(posVector);
         packet.getMovingBlockPositions().write(0, clickInformation);
-    }
-
-    private void onCustomPayload(final PacketEvent event) {
-        try {
-            PacketContainer packet = event.getPacket();
-            Object payload = packet.getModifier().read(0);  // 這裡拿到的就是 DiscardedPayload
-            // 先用反射讀 id()
-            Method idMethod = dpClass.getMethod("id");
-            Object resourceLocation = idMethod.invoke(payload);
-            Method getNamespace = resourceLocation.getClass().getMethod("getNamespace");
-            Method getPath      = resourceLocation.getClass().getMethod("getPath");
-            String ns   = (String) getNamespace.invoke(resourceLocation);
-            String path = (String) getPath.invoke(resourceLocation);
-            if (!("carpet".equals(ns) && "hello".equals(path))) return;
-
-            // 拿到包內資料
-            ByteBuf data = extractData(payload);
-            DataInputStream in = new DataInputStream(new ByteBufInputStream(data));
-            if (StreamSerializer.getDefault().deserializeVarInt(in) != 420) return;
-
-            // 準備要回傳的 NBT
-            Object key = MinecraftKey.getConverter().getGeneric(new MinecraftKey("carpet", "hello"));
-            NbtCompound abpRule = NbtFactory.ofCompound("Rules", List.of(
-                    NbtFactory.of("Value", "true"),
-                    NbtFactory.of("Manager", "carpet"),
-                    NbtFactory.of("Rule", "accurateBlockPlacement")
-            ));
-            ByteArrayOutputStream rawData = new ByteArrayOutputStream();
-            DataOutputStream outputStream = new DataOutputStream(rawData);
-            StreamSerializer.getDefault().serializeVarInt(outputStream, 1);
-            StreamSerializer.getDefault().serializeCompound(outputStream, abpRule);
-
-            // 建立並發送回傳包
-            CustomPacketPayload rulePayload = makePayload(key, rawData.toByteArray());
-            sendClientBoundCustomPayloadPacket(event.getPlayer(), rulePayload);
-
-        } catch (Exception e) {
-            // 忽略錯誤或自行處理
-        }
-    }
-
-    // 用反射建立 DiscardedPayload
-    private CustomPacketPayload makePayload(Object key, byte[] raw) throws Exception {
-        if (ctorBuf != null) {
-            ByteBuf buf = Unpooled.wrappedBuffer(raw);
-            return (CustomPacketPayload) ctorBuf.newInstance(key, buf);
-        } else {
-            return (CustomPacketPayload) ctorBytes.newInstance(key, raw);
-        }
-    }
-
-    // 用反射讀取 payload 的內部資料，並統一包成 ByteBuf
-    private ByteBuf extractData(Object payload) throws Exception {
-        Object ret = dataMethod.invoke(payload);
-        if (ret instanceof ByteBuf) {
-            return (ByteBuf) ret;
-        } else if (ret instanceof byte[]) {
-            return Unpooled.wrappedBuffer((byte[]) ret);
-        } else {
-            throw new IllegalStateException("Unknown data() return type: " + ret.getClass());
-        }
-    }
-
-    private static void sendClientBoundCustomPayloadPacket(Player player, CustomPacketPayload payload) {
-        // Convert Bukkit Player to ServerPlayer
-        CraftPlayer craftPlayer = (CraftPlayer) player;
-        ClientboundCustomPayloadPacket packet = new ClientboundCustomPayloadPacket(payload);
-        // Send packet to player
-        ServerCommonPacketListenerImpl connection = craftPlayer.getHandle().connection;
-        connection.sendPacket(packet);
     }
 }
