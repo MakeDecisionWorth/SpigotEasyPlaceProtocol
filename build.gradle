@@ -16,6 +16,8 @@ repositories {
 dependencies {
     testImplementation 'org.junit.jupiter:junit-jupiter-api:5.11.3'
     testRuntimeOnly 'org.junit.jupiter:junit-jupiter-engine:5.11.3'
+    // Gradle 9 no longer ships the JUnit Platform launcher with the distribution.
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
     // Compile against the lowest supported API (1.20) so the single jar stays runtime-compatible
     // with every newer server. Only long-stable Bukkit/Paper API is used.
     compileOnly 'io.papermc.paper:paper-api:1.20.4-R0.1-SNAPSHOT'

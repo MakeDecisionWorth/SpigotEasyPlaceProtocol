@@ -46,35 +46,32 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Server-side implementation of the Carpet AccurateBlockPlacement protocol.
- *
- * <p>The plugin is intentionally free of any NMS / version-specific code so that a single jar runs
- * unchanged across every Minecraft version supported by ProtocolLib (1.20 → latest). Two mechanisms
- * are used, both of which are version-independent:</p>
- *
- * <ul>
- *   <li><b>ProtocolLib</b> intercepts the client's block-placement packet
- *       ({@code USE_ITEM_ON}) to decode the extra placement offset the client encodes into the hit
- *       vector, then rewrites the vector back to a vanilla value.</li>
- *   <li><b>Bukkit Plugin Messaging</b> carries the {@code carpet:hello} handshake. A plugin message
- *       is byte-for-byte identical to the custom-payload packet Carpet clients expect, so no NMS
- *       {@code ClientboundCustomPayloadPacket} / {@code DiscardedPayload} handling is required.</li>
- * </ul>
- *
- * <p>ProtocolLib's {@link StreamSerializer} / {@link NbtFactory} utilities are still used to build
- * the handshake payload bytes — they are plain (de)serialization helpers and do not depend on any
- * particular server version.</p>
+ * Server-side implementation of the Carpet AccurateBlockPlacement protocol, NMS-free so a single
+ * jar runs on every version ProtocolLib supports (1.20 → latest). ProtocolLib intercepts the
+ * placement packet to decode the offset encoded in the hit vector; Bukkit Plugin Messaging carries
+ * the {@code carpet:hello} handshake — legacy varint framing up to 1.20.1, {@link CarpetHelloCodec}
+ * NBT from 1.20.2 (legacy bytes would disconnect 1.20.2+ Carpet-mod clients). Litematica never
+ * reads the payload: any packet on the channel makes easyPlace AUTO resolve to protocol V2.
  */
 public class EasyPlaceProtocol extends JavaPlugin implements Listener, PluginMessageListener {
 
     /** The plugin-message / custom-payload channel used by the Carpet handshake. */
     private static final String CARPET_HELLO = "carpet:hello";
 
+    /** Version string reported in the carpet HI packet. */
+    private static final String PLUGIN_BRAND = "SPIGOT-ABP";
+
     private final Map<Player, PacketData> playerPacketDataHashMap = new HashMap<>();
+
+    /** True on MC 1.20.2+ (NBT carpet:hello format). */
+    private boolean modernHello;
 
     @Override
     public void onEnable() {
         getLogger().info("SpigotEasyPlaceProtocol loaded!");
+
+        modernHello = CarpetHelloCodec.isModernWireFormat(getServer().getBukkitVersion());
+        getLogger().info("carpet:hello format: " + (modernHello ? "NBT (1.20.2+)" : "legacy varint"));
 
         ProtocolManager protocolManager = ProtocolLibrary.getProtocolManager();
         protocolManager.addPacketListener(new PacketAdapter(this, ListenerPriority.NORMAL, PacketType.Play.Client.USE_ITEM_ON) {
@@ -95,12 +92,18 @@ public class EasyPlaceProtocol extends JavaPlugin implements Listener, PluginMes
     @EventHandler
     public void onPlayerJoin(PlayerJoinEvent event) {
         try {
-            ByteArrayOutputStream rawData = new ByteArrayOutputStream();
-            DataOutputStream outputStream = new DataOutputStream(rawData);
-            StreamSerializer.getDefault().serializeVarInt(outputStream, 69);
-            StreamSerializer.getDefault().serializeString(outputStream, "SPIGOT-ABP");
-            event.getPlayer().sendPluginMessage(this, CARPET_HELLO, rawData.toByteArray());
+            byte[] hello = modernHello ? CarpetHelloCodec.writeHello(PLUGIN_BRAND) : writeLegacyHello();
+            event.getPlayer().sendPluginMessage(this, CARPET_HELLO, hello);
         } catch (IOException ignored) {}
+    }
+
+    /** Legacy (≤1.20.1) HI payload: varint 69 + version string. */
+    private byte[] writeLegacyHello() throws IOException {
+        ByteArrayOutputStream rawData = new ByteArrayOutputStream();
+        DataOutputStream outputStream = new DataOutputStream(rawData);
+        StreamSerializer.getDefault().serializeVarInt(outputStream, 69);
+        StreamSerializer.getDefault().serializeString(outputStream, PLUGIN_BRAND);
+        return rawData.toByteArray();
     }
 
     @EventHandler
@@ -108,32 +111,40 @@ public class EasyPlaceProtocol extends JavaPlugin implements Listener, PluginMes
         playerPacketDataHashMap.remove(event.getPlayer());
     }
 
-    /**
-     * Receives the client's {@code carpet:hello} handshake and answers with the
-     * {@code accurateBlockPlacement} carpet rule so compatible clients enable the protocol.
-     */
+    /** Answers a carpet HELLO (only Carpet-mod clients send one) with the accurateBlockPlacement rule. */
     @Override
     public void onPluginMessageReceived(String channel, Player player, byte[] message) {
         if (!CARPET_HELLO.equals(channel)) {
             return;
         }
         try {
-            DataInputStream in = new DataInputStream(new ByteArrayInputStream(message));
-            if (StreamSerializer.getDefault().deserializeVarInt(in) != 420) {
-                return;
+            if (modernHello) {
+                if (CarpetHelloCodec.isHello(message)) {
+                    player.sendPluginMessage(this, CARPET_HELLO, CarpetHelloCodec.writeRules());
+                }
+            } else {
+                onLegacyPluginMessage(player, message);
             }
-
-            NbtCompound abpRule = NbtFactory.ofCompound("Rules", List.of(
-                    NbtFactory.of("Value", "true"),
-                    NbtFactory.of("Manager", "carpet"),
-                    NbtFactory.of("Rule", "accurateBlockPlacement")
-            ));
-            ByteArrayOutputStream rawData = new ByteArrayOutputStream();
-            DataOutputStream outputStream = new DataOutputStream(rawData);
-            StreamSerializer.getDefault().serializeVarInt(outputStream, 1);
-            StreamSerializer.getDefault().serializeCompound(outputStream, abpRule);
-            player.sendPluginMessage(this, CARPET_HELLO, rawData.toByteArray());
         } catch (IOException ignored) {}
+    }
+
+    /** Legacy (≤1.20.1): varint 420 → reply varint 1 + Rules list. */
+    private void onLegacyPluginMessage(Player player, byte[] message) throws IOException {
+        DataInputStream in = new DataInputStream(new ByteArrayInputStream(message));
+        if (StreamSerializer.getDefault().deserializeVarInt(in) != 420) {
+            return;
+        }
+
+        NbtCompound abpRule = NbtFactory.ofCompound("Rules", List.of(
+                NbtFactory.of("Value", "true"),
+                NbtFactory.of("Manager", "carpet"),
+                NbtFactory.of("Rule", "accurateBlockPlacement")
+        ));
+        ByteArrayOutputStream rawData = new ByteArrayOutputStream();
+        DataOutputStream outputStream = new DataOutputStream(rawData);
+        StreamSerializer.getDefault().serializeVarInt(outputStream, 1);
+        StreamSerializer.getDefault().serializeCompound(outputStream, abpRule);
+        player.sendPluginMessage(this, CARPET_HELLO, rawData.toByteArray());
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
